@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AAR</title>
+  <style>
+    body { margin: 2rem; font-family: Inter, system-ui, sans-serif; }
+    #aar:not([href^="https://"]), #aar[href^="https://"] + p { display: none; }
+  </style>
+</head>
+<body>
+  <main>
+    <!-- 연구실 AAR의 HTTPS 주소가 정해지면 아래 href에 입력하세요. -->
+    <a id="aar" href="">AAR 열기</a>
+    <p>AAR 접속 주소를 준비하고 있습니다.</p>
+  </main>
+  <script>
+    const link = document.querySelector('#aar[href^="https://"]');
+    if (link) window.location.replace(link.href);
+  </script>
+</body>
+</html>
