@@ -14,6 +14,10 @@ from proxy import BUSY, make_app
 
 ASK = "/api/c-tree/ask"
 QUESTION = {"dataset": "sample", "q": "summary"}
+QUESTION_PAGE = """<script>
+if (!r.ok) throw new Error(j.error || r.status);
+$q('Ans').innerHTML = `<span class="tag err">오류</span> ${esc(e.message)}`;
+</script>"""
 
 
 class ProxyTests(unittest.IsolatedAsyncioTestCase):
@@ -25,6 +29,7 @@ class ProxyTests(unittest.IsolatedAsyncioTestCase):
         self.uploads = {}
         self.last_upload = None
         self.cached = {}
+        self.question_page = "<main>Demo</main>"
         self.status_error = False
         self.submit_response = None
         self.post_received = asyncio.Event()
@@ -78,8 +83,8 @@ class ProxyTests(unittest.IsolatedAsyncioTestCase):
             uid = req.query["id"]
             self.uploads[uid]["interp"] = "해석 중"
             return web.json_response({"id": uid})
-        if path == "/":
-            return web.Response(text="<main>Demo</main>", content_type="text/html")
+        if path in ("/", "/c", "/c/", "/static/c.html", "/explore"):
+            return web.Response(text=self.question_page, content_type="text/html", headers={"ETag": '"original"'})
         return web.json_response({"path": path, "src": src})
 
     async def ask(self, target=ASK):
@@ -87,8 +92,30 @@ class ProxyTests(unittest.IsolatedAsyncioTestCase):
 
     async def assert_busy(self, response):
         self.assertEqual(response.status, 429)
-        self.assertEqual((await response.json())["error"], BUSY)
+        self.assertEqual(await response.json(), {"error": BUSY, "code": "AI_BUSY"})
         self.assertIn("Retry-After", response.headers)
+
+    async def test_only_question_pages_show_the_busy_notice(self):
+        self.question_page = QUESTION_PAGE
+        for path in ("/", "/c", "/c/?src=sample", "/static/c.html"):
+            with self.subTest(path=path):
+                page = await self.client.get(path)
+                html = await page.text()
+                self.assertIn('e.status === 429 && e.code === "AI_BUSY"', html)
+                self.assertIn('<span class="tag rule">안내</span> <span class="muted">', html)
+                self.assertIn('<span class="tag err">오류</span>', html)
+                self.assertIn("status: r.status, code: j.code", html)
+                self.assertEqual(page.headers["Cache-Control"], "no-store")
+                self.assertNotIn("ETag", page.headers)
+        other_page = await self.client.get("/explore")
+        self.assertEqual(await other_page.text(), QUESTION_PAGE)
+        self.assertEqual(other_page.headers["ETag"], '"original"')
+
+    async def test_question_page_with_a_changed_handler_passes_through(self):
+        self.question_page = QUESTION_PAGE.replace('class="tag err"', 'class="changed"')
+        page = await self.client.get("/")
+        self.assertEqual(await page.text(), self.question_page)
+        self.assertEqual(page.headers["ETag"], '"original"')
 
     async def test_one_submission_and_browsing_while_origin_is_accepting(self):
         self.send_ack.clear()

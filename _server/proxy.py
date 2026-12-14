@@ -17,19 +17,45 @@ from yarl import URL
 
 
 BUSY = "현재 AI가 다른 요청을 처리 중이에요. 잠시 후 다시 시도해 주세요."
+BUSY_CODE = "AI_BUSY"
 UNCONFIRMED = "이전 AI 작업의 상태를 확인할 수 없어요. 잠시 후 다시 시도해 주세요."
 ORIGIN_DOWN = "AAR 서버에 연결할 수 없어요. 잠시 후 다시 시도해 주세요."
 JOBS = {"/api/c-tree/ask", "/api/query", "/api/explore/interp"}
 UPLOADS = {"/api/uploads", "/api/uploads/interp"}
 AI_PATHS = JOBS | UPLOADS
+QUESTION_PAGES = {"/", "/c", "/c/", "/static/c.html"}
 LOG = logging.getLogger("aar-demo")
 
 
 def notice(status, message):
     headers = {"Cache-Control": "no-store"}
+    payload = {"error": message}
     if status == 429:
         headers["Retry-After"] = "2"
-    return web.json_response({"error": message}, status=status, headers=headers)
+        payload["code"] = BUSY_CODE
+    return web.json_response(payload, status=status, headers=headers)
+
+
+def question_page_with_busy_notice(body):
+    """Add the busy badge to AAR's question page when both handlers match."""
+    api_error = b"if (!r.ok) throw new Error(j.error || r.status);"
+    answer_target = "$q('Ans').innerHTML = "
+    error_html = '<span class="tag err">오류</span> ${esc(e.message)}'
+    question_error = f"{answer_target}`{error_html}`;".encode("utf-8")
+    if body.count(api_error) != 1 or body.count(question_error) != 1:
+        return None
+
+    api_error_with_code = (
+        b"if (!r.ok) throw Object.assign(new Error(j.error || r.status), "
+        b"{ status: r.status, code: j.code });"
+    )
+    question_error_with_notice = (
+        f"{answer_target}e.status === 429 && e.code === {json.dumps(BUSY_CODE)}\n"
+        '      ? `<span class="tag rule">안내</span> <span class="muted">${esc(e.message)}</span>`\n'
+        f"      : `{error_html}`;"
+    ).encode("utf-8")
+    body = body.replace(api_error, api_error_with_code, 1)
+    return body.replace(question_error, question_error_with_notice, 1)
 
 
 def json_object(body):
@@ -86,7 +112,16 @@ class DemoProxy:
             keep = ("Content-Type", "Cache-Control", "Content-Disposition", "Location",
                     "ETag", "Last-Modified", "Content-Range", "Accept-Ranges")
             response_headers = {k: resp.headers[k] for k in keep if k in resp.headers}
-            return web.Response(status=resp.status, headers=response_headers, body=await resp.read())
+            response_body = await resp.read()
+            if (method == "GET" and url.raw_path in QUESTION_PAGES
+                    and resp.status == 200 and resp.content_type == "text/html"):
+                question_page = question_page_with_busy_notice(response_body)
+                if question_page is not None:
+                    response_body = question_page
+                    response_headers["Cache-Control"] = "no-store"
+                    response_headers.pop("ETag", None)
+                    response_headers.pop("Last-Modified", None)
+            return web.Response(status=resp.status, headers=response_headers, body=response_body)
 
     async def active_finished(self):
         work = self.active
